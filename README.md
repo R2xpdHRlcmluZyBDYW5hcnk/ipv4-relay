@@ -1,6 +1,6 @@
 # ipv4-relay
 
-A lightweight IPv4 relay daemon (DHCPv4 / ARP relay), written in Go and built as a single static binary with no external runtime dependencies.
+A lightweight Linux IPv4 relay daemon (DHCPv4 / ARP relay), written in Rust. Releases ship a statically linked binary for amd64 and arm64 with no external runtime dependencies.
 
 Downstream (LAN) clients obtain IPv4 addresses from an upstream (WAN) DHCP server through the relay. The relay broadcasts requests on the upstream interface, so no server address needs to be configured, and uses proxy ARP and host routes to provide bidirectional connectivity.
 
@@ -20,16 +20,18 @@ Downstream (LAN) clients obtain IPv4 addresses from an upstream (WAN) DHCP serve
 
 ## Build
 
-Release binaries are built with Go 1.27.3.
-
 ```sh
-go build -trimpath -ldflags="-s -w" -o ipv4-relay ./cmd/ipv4-relay
+cargo build --locked --release
 ```
 
-To cross-compile (for example, for a linux/arm64 router):
+To build a static binary and a Debian package for an ARM64 router on Linux or WSL:
 
 ```sh
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ipv4-relay ./cmd/ipv4-relay
+rustup target add aarch64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  cargo build --locked --release --target aarch64-unknown-linux-musl
+sh tools/build_deb.sh 0.2.0 arm64 target/aarch64-unknown-linux-musl/release/ipv4-relay \
+  ipv4-relay_0.2.0_linux_arm64.deb
 ```
 
 ## Usage
@@ -58,6 +60,8 @@ Example configuration (see [config.json.example](config.json.example)):
 
 ### systemd
 
+Install the `.deb` for your architecture with `sudo dpkg -i path/to/ipv4-relay.deb`. For an upgrade, keep the existing configuration when prompted and run `sudo systemctl restart ipv4-relay` to start the new version.
+
 For an initial manual installation, copy the binary, service unit, and example configuration:
 
 ```sh
@@ -80,18 +84,20 @@ systemctl enable --now ipv4-relay
 
 ## Regression Tests
 
-Run `go test ./...` on Linux. The network regression tests require Python 3, iproute2, util-linux, and permission to create network namespaces. The script creates virtual interfaces in isolated namespaces and starts the compiled binary.
+Run `cargo test --locked` on Linux. The network regression tests require Python 3, iproute2, util-linux, and permission to create network namespaces. The script creates virtual interfaces in an isolated namespace and starts the compiled binary.
 
 ```sh
-go build -o /tmp/ipv4-relay ./cmd/ipv4-relay
-sudo python3 tools/test_relay_linux.py /tmp/ipv4-relay
+cargo build --locked
+sudo python3 tools/test_relay_linux.py target/debug/ipv4-relay
 ```
 
 ## Project Structure
 
 ```
-cmd/ipv4-relay/    Main program entry point
-internal/relay/    Engine, configuration, netlink monitoring, and DHCPv4/ARP relay implementation
+src/main.rs    Command-line interface and process entry point
+src/daemon.rs  Relay event loop, DHCP transactions, and proxy ARP lifecycle
+src/dhcp.rs    DHCPv4 wire formats and reply validation
+src/kernel.rs  Netlink messages and Linux proxy ARP settings
 ```
 
 ## License

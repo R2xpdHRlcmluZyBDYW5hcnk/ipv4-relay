@@ -3,6 +3,7 @@ CONTINUE-PROMPT.md
 
 # Build artifacts
 /ipv4-relay
+/target/
 *.exe
 *.o
 *.a

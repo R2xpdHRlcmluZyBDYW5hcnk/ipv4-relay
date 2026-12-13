@@ -271,6 +271,20 @@ def exercise(proc, path, log, config):
         receive(client_b, 9)
         print("PASS bind failure rolls back and repeated listener replacement leaves no blocked readers")
 
+        proxy_arp = Path("/proc/sys/net/ipv4/conf/wan0/proxy_arp")
+        proxy_arp.write_text("0\n")
+        ip("route", "del", f"{addr_b}/32", "dev", "lanb", "proto", "static", "metric", "1024")
+        wait_for(lambda: host_route(addr_b) and proxy_arp.read_text().strip() == "1",
+                 "route deletion did not restore the route and proxy ARP")
+        print("PASS external route flush triggers route and ARP reconciliation")
+
+        ip("addr", "del", "192.0.2.1/24", "dev", "wan0")
+        ip("addr", "add", "192.0.2.3/24", "dev", "wan0")
+        client_a.sendto(packet(1, 10), (BROADCAST, 67))
+        forwarded = receive(server, 10, op=1)
+        assert forwarded[24:28] == socket.inet_aton("192.0.2.3")
+        print("PASS upstream IPv4 address changes refresh giaddr")
+
 
 if __name__ == "__main__":
     original = os.stat("/proc/self/ns/net").st_ino
