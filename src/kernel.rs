@@ -360,7 +360,7 @@ impl Kernel {
         if let Some(mac) = mac {
             message
                 .attributes
-                .push(NeighbourAttribute::LinkLocalAddress(mac.to_vec()));
+                .push(NeighbourAttribute::LinkLayerAddress(mac.to_vec()));
         }
         if add {
             self.request(
