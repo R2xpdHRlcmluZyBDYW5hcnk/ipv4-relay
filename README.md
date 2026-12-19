@@ -30,8 +30,8 @@ To build a static binary and a Debian package for an ARM64 router on Linux or WS
 rustup target add aarch64-unknown-linux-musl
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   cargo build --locked --release --target aarch64-unknown-linux-musl
-sh tools/build_deb.sh 0.2.1 arm64 target/aarch64-unknown-linux-musl/release/ipv4-relay \
-  ipv4-relay_0.2.1_linux_arm64.deb
+sh tools/build_deb.sh 0.2.2 arm64 target/aarch64-unknown-linux-musl/release/ipv4-relay \
+  ipv4-relay_0.2.2_linux_arm64.deb
 ```
 
 ## Usage
