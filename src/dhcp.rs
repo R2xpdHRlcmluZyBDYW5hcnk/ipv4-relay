@@ -1,6 +1,10 @@
 use std::net::Ipv4Addr;
-use std::ops::Range;
 use std::time::Instant;
+
+#[cfg(test)]
+use crate::policy::END;
+pub use crate::policy::Kind;
+use crate::policy::{Field, Message, PAD, circuit_matches, matches_reply, parse_area};
 
 pub const SERVER_PORT: u16 = 67;
 pub const CLIENT_PORT: u16 = 68;
@@ -11,8 +15,6 @@ const OPTIONS: usize = 240;
 const COOKIE: [u8; 4] = [99, 130, 83, 99];
 const MAX_RELAY_SIZE: usize = 1400;
 const BROADCAST_FLAG: u8 = 0x80;
-const PAD: u8 = 0;
-const END: u8 = 255;
 const MASK: u8 = 1;
 const ROUTER: u8 = 3;
 const REQUESTED: u8 = 50;
@@ -22,18 +24,6 @@ const SERVER_ID: u8 = 54;
 const CLIENT_ID: u8 = 61;
 const AGENT_INFO: u8 = 82;
 const CLASSLESS_ROUTES: u8 = 121;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Discover = 1,
-    Offer = 2,
-    Request = 3,
-    Decline = 4,
-    Ack = 5,
-    Nak = 6,
-    Release = 7,
-    Inform = 8,
-}
 
 impl Kind {
     fn parse(value: u8) -> Option<Self> {
@@ -53,39 +43,6 @@ impl Kind {
     pub fn expects_reply(self) -> bool {
         matches!(self, Self::Discover | Self::Request | Self::Inform)
     }
-}
-
-struct Field {
-    code: u8,
-    value: Range<usize>,
-}
-
-fn parse_area(data: &[u8], area: Range<usize>) -> Option<(Vec<Field>, usize)> {
-    let mut offset = area.start;
-    let end = area.end;
-    let mut fields = Vec::new();
-    while offset < end {
-        let code = data[offset];
-        offset += 1;
-        match code {
-            END => return Some((fields, offset - 1)),
-            PAD => continue,
-            _ if offset < end => {
-                let length = usize::from(data[offset]);
-                let start = offset + 1;
-                offset = start + length;
-                if offset > end {
-                    return None;
-                }
-                fields.push(Field {
-                    code,
-                    value: start..offset,
-                });
-            }
-            _ => return None,
-        }
-    }
-    None
 }
 
 pub struct Packet<'a> {
@@ -257,18 +214,6 @@ pub fn is_unicast(ip: Ipv4Addr) -> bool {
         && !ip.is_link_local()
 }
 
-fn circuit_id(mut value: &[u8]) -> Option<u32> {
-    while let [code, length, rest @ ..] = value {
-        let length = usize::from(*length);
-        let item = rest.get(..length)?;
-        if *code == 1 && length == 4 {
-            return Some(u32::from_le_bytes(item.try_into().unwrap()));
-        }
-        value = &rest[length..];
-    }
-    None
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Client {
     pub mac: [u8; 6],
@@ -294,39 +239,27 @@ pub struct Pending {
 
 impl Pending {
     pub fn matches(&self, packet: &Packet<'_>, now: Instant) -> bool {
-        if now >= self.expires
-            || !matches!(
-                (self.kind, packet.kind),
-                (Kind::Discover, Kind::Offer)
-                    | (Kind::Request, Kind::Ack | Kind::Nak)
-                    | (Kind::Inform, Kind::Ack)
-            )
-        {
-            return false;
-        }
-        let giaddr = packet.giaddr();
-        if (!giaddr.is_unspecified() && giaddr != self.giaddr)
-            || self
-                .server
-                .is_some_and(|server| packet.server_id() != Some(server))
-        {
-            return false;
-        }
+        let request = Message {
+            kind: self.kind,
+            giaddr: self.giaddr.into(),
+            server: self.server.map(u32::from),
+            address: self.address.filter(|&ip| is_unicast(ip)).map(u32::from),
+        };
         let assigned = packet.yiaddr();
-        if self.kind == Kind::Request
-            && packet.kind == Kind::Ack
-            && (!is_unicast(assigned)
-                || self
-                    .address
-                    .is_some_and(|address| is_unicast(address) && address != assigned))
-        {
+        let reply = Message {
+            kind: packet.kind,
+            giaddr: packet.giaddr().into(),
+            server: packet.server_id().map(u32::from),
+            address: is_unicast(assigned).then_some(assigned.into()),
+        };
+        if !matches_reply(request, reply, now >= self.expires) {
             return false;
         }
         let id = packet.values(CLIENT_ID).next().unwrap_or_default();
         (self.client.identifier.is_empty() || id.is_empty() || self.client.identifier == id)
             && packet
                 .values(AGENT_INFO)
-                .all(|option| circuit_id(option) == Some(self.downstream))
+                .all(|option| circuit_matches(option, self.downstream.to_le_bytes()))
     }
 }
 
@@ -362,6 +295,30 @@ mod tests {
         assert!(Packet::parse(&data).is_none());
         data.truncate(OPTIONS + 3);
         assert!(Packet::parse(&data).is_none());
+    }
+
+    #[test]
+    fn option_values_must_fit_before_the_end_of_their_area() {
+        let data = [PAD, SERVER_ID, 2, 7, 8, END, PAD];
+        assert!(parse_area(&data, 1..5).is_none());
+        assert!(parse_area(&data, 1..4).is_none());
+        assert!(parse_area(&data, 1..usize::MAX).is_none());
+        let (fields, end) = parse_area(&data, 1..6).unwrap();
+        assert_eq!(end, 5);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].value, 3..5);
+    }
+
+    #[test]
+    fn circuit_id_uses_the_first_complete_four_byte_id() {
+        let lan = 0x01020304u32.to_le_bytes();
+        let valid = [1, 4, 4, 3, 2, 1];
+        for size in 0..valid.len() {
+            assert!(!circuit_matches(&valid[..size], lan));
+        }
+        assert!(circuit_matches(&[2, 0, 1, 1, 9, 1, 4, 4, 3, 2, 1], lan));
+        assert!(!circuit_matches(&[2, 9, 1, 4, 4, 3, 2, 1], lan));
+        assert!(!circuit_matches(&[1, 4, 0, 0, 0, 0, 1, 4, 4, 3, 2, 1], lan));
     }
 
     #[test]

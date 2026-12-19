@@ -3,6 +3,7 @@ mod daemon;
 mod dhcp;
 mod kernel;
 mod logging;
+mod policy;
 
 use std::env;
 use std::ffi::OsString;

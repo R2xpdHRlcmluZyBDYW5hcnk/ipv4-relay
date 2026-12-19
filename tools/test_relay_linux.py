@@ -189,6 +189,10 @@ def exercise(proc, path, log, config):
         receive(client_a, 2)
 
         request(client_a, 2, addr)
+        # An active (xid, MAC, upstream) key still belongs to LAN A.
+        client_b.sendto(packet(3, 2, options=option(50, socket.inet_aton(addr)) + server_id),
+                        (BROADCAST, 67))
+        expect_silence(server, op=1)
         ack(wrong_port, 2, addr)
         ack(server, 3, addr)
         ack(server, 2, addr, mac=OTHER)

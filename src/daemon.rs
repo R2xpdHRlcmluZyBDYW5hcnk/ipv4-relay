@@ -20,9 +20,9 @@ use crate::dhcp::{
 };
 use crate::kernel::{self, Event, Kernel, Link, Neighbor, NeighborKey};
 use crate::logging;
+use crate::policy::{MAX_PENDING, admit_transaction};
 
 const REQUEST_LIFETIME: Duration = Duration::from_secs(120);
-const MAX_PENDING: usize = 4096;
 const DEFAULT_SWEEP: Duration = Duration::from_secs(300);
 const RECONCILE_DELAY: Duration = Duration::from_secs(2);
 
@@ -832,11 +832,12 @@ fn can_track(
     downstream: u32,
     now: Instant,
 ) -> bool {
-    if let Some(request) = pending.get(&key).filter(|request| now < request.expires) {
-        return request.downstream == downstream;
-    }
-    if pending.len() >= MAX_PENDING {
+    let owner = pending
+        .get(&key)
+        .filter(|request| now < request.expires)
+        .map(|request| request.downstream);
+    if owner.is_none() && pending.len() >= MAX_PENDING {
         pending.retain(|_, request| now < request.expires);
     }
-    pending.len() < MAX_PENDING
+    admit_transaction(owner, downstream, pending.len())
 }

@@ -91,12 +91,33 @@ cargo build --locked
 sudo python3 tools/test_relay_linux.py target/debug/ipv4-relay
 ```
 
+## Verus verification
+
+Run `sh tools/verify.sh` on x86-64 Linux or WSL with rustup, curl, unzip and
+sha256sum installed. The script checks the SHA-256 of the pinned Verus release
+and installs its Rust toolchain through rustup. To use an existing installation,
+run `VERUS=/absolute/path/to/verus sh tools/verify.sh`. Normal Cargo builds
+need no Verus dependencies.
+
+Verus checks the production functions in [src/policy.rs](src/policy.rs).
+The contracts cover transaction admission by LAN and available capacity,
+reply matching on normalized DHCP fields and expiry, option bounds and
+termination, and the first four-byte Circuit ID in each Option 82. The daemon
+supplies the live transaction, clock and normalized addresses. Packet dispatch,
+client identifier comparisons, map updates and kernel operations remain
+outside the proof. Keep running the regression tests above.
+
+Use **Actions → Verus → Run workflow** for a standalone check. Pushing a
+`v*` tag runs verification once alongside both builds. Publication requires
+the builds and verification to pass.
+
 ## Project Structure
 
 ```
 src/main.rs    Command-line interface and process entry point
 src/daemon.rs  Relay event loop, DHCP transactions, and proxy ARP lifecycle
 src/dhcp.rs    DHCPv4 wire formats and reply validation
+src/policy.rs  Verified DHCPv4 parsing and transaction decisions
 src/kernel.rs  Netlink messages and Linux proxy ARP settings
 ```
 
