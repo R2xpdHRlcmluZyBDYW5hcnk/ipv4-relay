@@ -30,8 +30,8 @@ To build a static binary and a Debian package for an ARM64 router on Linux or WS
 rustup target add aarch64-unknown-linux-musl
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   cargo build --locked --release --target aarch64-unknown-linux-musl
-sh tools/build_deb.sh 0.2.2 arm64 target/aarch64-unknown-linux-musl/release/ipv4-relay \
-  ipv4-relay_0.2.2_linux_arm64.deb
+sh tools/build_deb.sh 0.2.3 arm64 target/aarch64-unknown-linux-musl/release/ipv4-relay \
+  ipv4-relay_0.2.3_linux_arm64.deb
 ```
 
 ## Usage
@@ -101,8 +101,11 @@ need no Verus dependencies.
 
 Verus checks the production functions in [src/policy.rs](src/policy.rs).
 The contracts cover transaction admission by LAN and available capacity,
-reply matching on normalized DHCP fields and expiry, option bounds and
-termination, and the first four-byte Circuit ID in each Option 82. The daemon
+reply matching on normalized DHCP fields and expiry, and the first four-byte
+Circuit ID in each Option 82. For each option area, Verus proves that parsing
+succeeds exactly when the reference grammar reaches an END code within bounds.
+It checks the complete ordered list of option codes and value ranges, including
+duplicates and empty values, and the position of that first END code. The daemon
 supplies the live transaction, clock and normalized addresses. Packet dispatch,
 client identifier comparisons, map updates and kernel operations remain
 outside the proof. Keep running the regression tests above.

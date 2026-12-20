@@ -310,6 +310,29 @@ mod tests {
     }
 
     #[test]
+    fn option_area_preserves_every_field_until_the_first_end_code() {
+        let data = [
+            END, PAD, 42, 2, END, PAD, PAD, 42, 0, 43, 1, 7, END, 44, 0, END,
+        ];
+        let (fields, stop) = parse_area(&data, 1..data.len()).unwrap();
+        assert_eq!(stop, 12);
+        let values: Vec<_> = fields.into_iter().map(|f| (f.code, f.value)).collect();
+        assert_eq!(values, [(42, 4..6), (42, 9..9), (43, 11..12)]);
+        // The END inside the first value cannot terminate a shorter area.
+        assert!(parse_area(&data, 1..stop).is_none());
+    }
+
+    #[test]
+    fn empty_option_list_still_requires_an_end_code() {
+        let data = [PAD, PAD, END];
+        let (fields, stop) = parse_area(&data, 0..data.len()).unwrap();
+        assert!(fields.is_empty());
+        assert_eq!(stop, 2);
+        assert!(parse_area(&data, 0..2).is_none());
+        assert!(parse_area(&data, 2..2).is_none());
+    }
+
+    #[test]
     fn circuit_id_uses_the_first_complete_four_byte_id() {
         let lan = 0x01020304u32.to_le_bytes();
         let valid = [1, 4, 4, 3, 2, 1];

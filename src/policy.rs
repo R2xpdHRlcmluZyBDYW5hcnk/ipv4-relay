@@ -96,6 +96,31 @@ pub struct Field {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    // Reference grammar for one option area. Only a code byte can be PAD
+    // or END. A length-delimited value consumes all its bytes, even 0 or 255.
+    pub open spec fn area_spec(
+        data: &[u8], pos: usize, end: usize, fields: Seq<Field>,
+    ) -> Option<(Seq<Field>, usize)>
+        decreases end - pos,
+    {
+        if end > data.len() || pos >= end {
+            None
+        } else if data[pos as int] == 255 {
+            Some((fields, pos))
+        } else if data[pos as int] == 0 {
+            area_spec(data, (pos + 1) as usize, end, fields)
+        } else if pos + 2 > end || pos + 2 + data[pos + 1] as int > end {
+            None
+        } else {
+            let next = (pos + 2 + data[pos + 1] as int) as usize;
+            let field = Field {
+                code: data[pos as int],
+                value: (pos + 2) as usize..next,
+            };
+            area_spec(data, next, end, fields.push(field))
+        }
+    }
+
     pub open spec fn fields_in_area(data: &[u8], fields: Seq<Field>, start: usize, end: usize) -> bool {
         forall|i: int| 0 <= i < fields.len() ==> {
             let field = #[trigger] fields[i];
@@ -109,6 +134,10 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
+        area_spec(data, area.start, area.end, Seq::empty()) == match result {
+            Some((fields, stop)) => Some((fields@, stop)),
+            None => None,
+        },
         result.is_some() ==> {
             let (fields, stop) = result.unwrap();
             &&& area.start <= stop < area.end <= data.len()
@@ -128,6 +157,7 @@ pub fn parse_area(data: &[u8], area: std::ops::Range<usize>) -> Option<(Vec<Fiel
             area.start <= offset,
             end == area.end,
             end <= data.len(),
+            area_spec(data, area.start, area.end, Seq::empty()) == area_spec(data, offset, end, fields@),
             fields_in_area(data, fields@, area.start, offset),
         decreases end - offset,
     ))]
