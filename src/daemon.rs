@@ -1,17 +1,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::os::fd::AsFd;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::platform::{AsFd, PollFd, SignalFd, poll};
+use crate::platform::{UdpSocket, open_dhcp};
 use anyhow::{Context, Result, ensure};
 use log::{debug, error, info, warn};
 use nix::errno::Errno;
 use nix::libc;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signalfd::SignalFd;
-use socket2::{Domain, Protocol, Socket, Type};
+use nix::poll::{PollFlags, PollTimeout};
 
 use crate::config;
 use crate::dhcp::{
@@ -102,17 +101,6 @@ impl Listeners {
             client,
         })
     }
-}
-
-fn open_dhcp(device: &str, port: u16) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.bind_device(Some(device.as_bytes()))?;
-    socket.set_reuse_address(true)?;
-    socket.set_reuse_port(true)?;
-    socket.set_broadcast(true)?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
-    Ok(socket.into())
 }
 
 fn upstream_client_socket(device: &str) -> Option<UdpSocket> {
@@ -293,49 +281,63 @@ impl Daemon {
 
     pub fn run(&mut self) -> Result<()> {
         loop {
-            for ready in self.poll_ready().context("wait for relay input")? {
-                match ready {
-                    Ready::Signal => {
-                        while let Some(signal) = self.signals.read_signal()? {
-                            match signal.ssi_signo as libc::c_int {
-                                libc::SIGINT | libc::SIGTERM => return Ok(()),
-                                libc::SIGHUP => {
-                                    if let Err(err) = self.reload() {
-                                        error!("Unable to reload relay configuration: {err:#}");
-                                    }
+            let batch = self.poll_ready().context("wait for relay input")?;
+            if !self.process_batch(batch)? {
+                return Ok(());
+            }
+            self.run_timers();
+        }
+    }
+
+    // Process one poll snapshot. A signal or netlink event can retire a
+    // listener before a later packet in this same snapshot is dispatched.
+    fn process_batch(&mut self, batch: Vec<Ready>) -> Result<bool> {
+        for ready in batch {
+            match ready {
+                Ready::Signal => {
+                    while let Some(signal) = self.signals.read_signal()? {
+                        match signal.ssi_signo as libc::c_int {
+                            libc::SIGINT | libc::SIGTERM => return Ok(false),
+                            libc::SIGHUP => {
+                                if let Err(err) = self.reload() {
+                                    error!("Unable to reload relay configuration: {err:#}");
                                 }
-                                _ => {}
                             }
+                            _ => {}
                         }
                     }
-                    Ready::Netlink => {
-                        for event in self.kernel.events().context("read netlink events")? {
-                            self.handle_event(event);
-                        }
+                }
+                Ready::Netlink => {
+                    for event in self.kernel.events().context("read netlink events")? {
+                        self.handle_event(event);
                     }
-                    Ready::Packet {
-                        name,
-                        generation,
-                        client_port,
-                    } => self.read_dhcp(&name, generation, client_port),
                 }
+                Ready::Packet {
+                    name,
+                    generation,
+                    client_port,
+                } => self.read_dhcp(&name, generation, client_port),
             }
-            let now = Instant::now();
-            if self.reconcile_at.is_some_and(|deadline| now >= deadline) {
-                self.reconcile_at = None;
-                for iface in self
-                    .interfaces
-                    .values()
-                    .filter(|iface| iface.info.running && iface.info.enabled)
-                {
-                    iface.info.configure_arp(true);
-                }
-                self.reconcile_mirrors();
+        }
+        Ok(true)
+    }
+
+    fn run_timers(&mut self) {
+        let now = Instant::now();
+        if self.reconcile_at.is_some_and(|deadline| now >= deadline) {
+            self.reconcile_at = None;
+            for iface in self
+                .interfaces
+                .values()
+                .filter(|iface| iface.info.running && iface.info.enabled)
+            {
+                iface.info.configure_arp(true);
             }
-            if now >= self.next_sweep {
-                self.sweep();
-                self.next_sweep = Instant::now() + self.sweep_interval;
-            }
+            self.reconcile_mirrors();
+        }
+        if now >= self.next_sweep {
+            self.sweep();
+            self.next_sweep = Instant::now() + self.sweep_interval;
         }
     }
 

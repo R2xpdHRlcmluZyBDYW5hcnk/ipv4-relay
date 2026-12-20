@@ -33,6 +33,8 @@ WANChanged(p, n, w) ==
 Configure(p, notify) == p
 Configured(p, n, notify) == p = n
 ClearOrphan(route) == route
+RetainLearned(d, routes) == d.learned
+LearningOK(d, n) == n.learned = d.learned
 Expunge(p) == [p EXCEPT !.table = Clean(p.table)]
 Swept(p, n) ==
     /\ n.lease = p.lease
@@ -118,4 +120,5 @@ TimerOK(p, k, up, out) ==
     /\ out.dest = 0 /\ out.state.lease = p.lease
     /\ Current(out.state.table) = Current(p.table) \ {k}
     /\ \A j \in Keys : Owner(out.state.table[j]) = Owner(p.table[j])
+Effect(out) == out.dest
 =============================================================================
